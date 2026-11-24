@@ -37,7 +37,8 @@ ModuleMap InitModuleMap();
 absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
                             Writer* writer, detego::Instructions* instructions,
                             FlowGraph* flow_graph, CallGraph* call_graph,
-                            FlowGraph::NoReturnHeuristic noreturn_heuristic);
+                            FlowGraph::NoReturnHeuristic noreturn_heuristic,
+                            bool export_comments = true);
 
 }  // namespace security::binexport
 

@@ -60,6 +60,10 @@ Name GetName(Address address, Address immediate, uint8_t operand_num,
 
 std::string GetName(Address address, bool user_names_only = false);
 
+// Forgets the operand names looked up so far. They are kept for the length of
+// one export, since the database may change between two.
+void EmptyNameCache();
+
 std::string GetDemangledName(Address address);
 
 std::string GetModuleName();

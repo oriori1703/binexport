@@ -119,7 +119,8 @@ absl::Status ExportIdb(Writer* writer) {
       &entry_points, modules, writer, &instructions, &flow_graph, &call_graph,
       Plugin::instance()->x86_noreturn_heuristic()
           ? FlowGraph::NoReturnHeuristic::kNopsAfterCall
-          : FlowGraph::NoReturnHeuristic::kNone));
+          : FlowGraph::NoReturnHeuristic::kNone,
+      Plugin::instance()->export_comments()));
 
   LOG(INFO) << absl::StrCat(
       GetModuleName(), ": exported ", flow_graph.GetFunctions().size(),
@@ -312,6 +313,12 @@ bool Plugin::Init() {
       !heuristic.empty()) {
     // If unset, this leaves the default value
     x86_noreturn_heuristic_ = heuristic == "TRUE";
+  }
+
+  if (const auto comments = absl::AsciiStrToUpper(GetArgument("Comments"));
+      !comments.empty()) {
+    // If unset, this leaves the default value
+    export_comments_ = comments != "FALSE";
   }
 
   LOG(INFO) << kBinExportName << " " << kBinExportDetailedVersion << ", "

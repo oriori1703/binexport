@@ -41,6 +41,7 @@
 // clang-format on
 
 #include "third_party/absl/container/btree_map.h"
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/strings/ascii.h"
 #include "third_party/absl/strings/str_cat.h"
@@ -387,8 +388,41 @@ std::string GetDemangledName(Address address) {
   return "";
 }
 
+namespace {
+
+// The name and the kind of each address an operand has referred to so far.
+// Both come from the database alone, and the same call targets and constants
+// turn up in operand after operand, so each is looked up once per export.
+absl::flat_hash_map<Address, Name>& OperandNameCache(bool user_names_only) {
+  static auto* caches = new absl::flat_hash_map<Address, Name>[2];
+  return caches[user_names_only ? 1 : 0];
+}
+
+Name LookupOperandName(Address immediate, bool user_names_only);
+
+}  // namespace
+
+void EmptyNameCache() {
+  for (const bool user_names_only : {false, true}) {
+    absl::flat_hash_map<Address, Name>().swap(
+        OperandNameCache(user_names_only));
+  }
+}
+
 Name GetName(Address /* address */, Address immediate,
              uint8_t /* operand_num */, bool user_names_only) {
+  auto& cache = OperandNameCache(user_names_only);
+  if (const auto found = cache.find(immediate); found != cache.end()) {
+    return found->second;
+  }
+  return cache
+      .emplace(immediate, LookupOperandName(immediate, user_names_only))
+      .first->second;
+}
+
+namespace {
+
+Name LookupOperandName(Address immediate, bool user_names_only) {
   Expression::Type type = Expression::TYPE_INVALID;
   const std::string name = GetName(immediate, user_names_only);
   if (!name.empty()) {
@@ -412,6 +446,8 @@ Name GetName(Address /* address */, Address immediate,
   }
   return Name(name, type);
 }
+
+}  // namespace
 
 std::string GetBytes(const Instruction& instruction) {
   std::string bytes(instruction.GetSize(), '\0');
@@ -448,6 +484,10 @@ int GetPermissions(const segment_t* ida_segment) {
 }
 
 void GetRegularComments(Address address, Comments* comments) {
+  // IDA sets this flag on every address that has a comment of either kind.
+  if (!has_cmt(get_flags(address))) {
+    return;
+  }
   qstring ida_comment;
   if (get_cmt(&ida_comment, address, /*rptble=*/false) > 0) {
     // TODO(cblichmann): Benchmark against caching an absl::string_view.
@@ -488,6 +528,10 @@ bool GetLineComment(Address address, int n, std::string* output) {
 }
 
 void GetLineComments(Address address, Comments* comments) {
+  // IDA sets this flag on every address that has anterior or posterior lines.
+  if (!has_extra_cmts(get_flags(address))) {
+    return;
+  }
   std::string buffer;
 
   // Anterior comments
@@ -614,8 +658,18 @@ void GetLocalReferences(const insn_t& instruction, Comments* comments) {
   if (cache.function != function) {
     cache = FunctionCache(function);
   }
+  if (cache.local_vars.empty()) {
+    return;  // No name to refer to, whatever the operands are.
+  }
 
   for (size_t operand_num = 0; operand_num < UA_MAXOP; ++operand_num) {
+    const optype_t type = instruction.ops[operand_num].type;
+    if (type == o_void) {
+      break;  // The operands end at the first empty one.
+    }
+    if (type == o_reg || type == o_near || type == o_far) {
+      continue;  // A register or a code address is at no offset in the frame.
+    }
     const ea_t offset =
         calc_stkvar_struc_offset(function, instruction, operand_num);
     if (offset == BADADDR) {

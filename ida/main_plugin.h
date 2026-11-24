@@ -36,6 +36,8 @@ class Plugin : public IdaPlugin<Plugin> {
 
   bool x86_noreturn_heuristic() const { return x86_noreturn_heuristic_; }
 
+  bool export_comments() const { return export_comments_; }
+
  private:
   bool alsologtostderr_ = false;
   std::string log_filename_;
@@ -43,6 +45,12 @@ class Plugin : public IdaPlugin<Plugin> {
   // Whether to use an X86-specific heuristic to identify functions that do not
   // return. See FlowGraph::FindBasicBlockBreaks() for details.
   bool x86_noreturn_heuristic_ = false;
+
+  // Whether the comments, names and references attached to instructions are
+  // exported. They are what BinDiff ports from one database to another, and
+  // take no part in matching. Collecting them is a large share of an export,
+  // so -OBinExportComments:FALSE leaves them out.
+  bool export_comments_ = true;
 };
 
 }  // namespace security::binexport

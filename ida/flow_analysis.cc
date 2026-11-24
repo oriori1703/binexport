@@ -303,9 +303,11 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
 absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
                             Writer* writer, detego::Instructions* instructions,
                             FlowGraph* flow_graph, CallGraph* call_graph,
-                            FlowGraph::NoReturnHeuristic noreturn_heuristic) {
+                            FlowGraph::NoReturnHeuristic noreturn_heuristic,
+                            bool export_comments) {
   Timer<> timer;
   AddressReferences address_references;
+  EmptyNameCache();
 
   // Add initial entry points as functions.
   for (const auto& entry_point : *entry_points) {
@@ -409,7 +411,9 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
     AnalyzeFlow(ida_instruction, &new_instruction, flow_graph, call_graph,
                 &address_references, &entry_point_adder, modules);
     call_graph->AddStringReference(address, GetStringReference(address));
-    GetComments(ida_instruction, &call_graph->GetComments());
+    if (export_comments) {
+      GetComments(ida_instruction, &call_graph->GetComments());
+    }
 
     if (mark_x86_nops) {
       // FLAG_NOP is only important when reconstructing functions, thus we can
@@ -488,6 +492,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
 
   Operand::EmptyCache();
   Expression::EmptyCache();
+  EmptyNameCache();
 
   const auto writing_time = absl::Seconds(timer.elapsed());
   LOG(INFO) << absl::StrCat(

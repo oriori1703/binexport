@@ -38,6 +38,7 @@ target_compile_definitions(binexport_plugin_shared
 )
 target_link_libraries(binexport_plugin_shared
   PUBLIC absl::btree
+         absl::flat_hash_map
          absl::log
          absl::log_entry
          absl::log_sink
