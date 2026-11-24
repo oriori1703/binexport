@@ -246,22 +246,39 @@ void WriteCallTargets(Address instruction_address,
   }
 }
 
-void WriteInstructions(
+// Concatenating serialized protobufs appends their repeated fields. Flush
+// batches in field-number order to preserve the original wire representation.
+constexpr int kBatchSize = 8192;
+
+absl::Status FlushBatch(std::ostream* stream, BinExport2* batch) {
+  if (stream != nullptr) {
+    if (!batch->SerializeToOstream(stream)) {
+      return absl::DataLossError("Failed to write BinExport data");
+    }
+    BinExport2().Swap(batch);
+  }
+  return absl::OkStatus();
+}
+
+using CommentLinks = std::vector<std::pair<int, int>>;
+
+absl::Status WriteInstructions(
     const FlowGraph& flow_graph, const Instructions& instructions,
     const std::vector<std::pair<std::string, int32_t>>& mnemonics,
     const AddressReferences& address_references,
-    std::vector<std::pair<Address, int32_t>>* instruction_indices,
-    BinExport2* proto) {
+    const CommentLinks& comment_links, BinExport2* proto, std::ostream* stream) {
   QCHECK(std::is_sorted(address_references.begin(), address_references.end()));
-  proto->mutable_instruction()->Reserve(instructions.size());
+  if (stream == nullptr) {
+    proto->mutable_instruction()->Reserve(instructions.size());
+  }
+  auto link = comment_links.begin();
+  int instruction_index = 0;
   const Instruction* previous_instruction(nullptr);
   for (const Instruction& instruction : instructions) {
     if (instruction.HasFlag(FLAG_INVALID)) {
       previous_instruction = nullptr;
       continue;
     }
-    instruction_indices->push_back(
-        std::make_pair(instruction.GetAddress(), proto->instruction_size()));
     BinExport2::Instruction* proto_instruction(proto->add_instruction());
     QCHECK_EQ(instruction.GetSize(), instruction.GetBytes().size());
     // Write the full instruction address iff:
@@ -289,18 +306,28 @@ void WriteInstructions(
     }
     WriteCallTargets(instruction.GetAddress(), address_references,
                      proto_instruction);
+    while (link != comment_links.end() && link->first == instruction_index) {
+      proto_instruction->add_comment_index(link->second);
+      ++link;
+    }
+    ++instruction_index;
+    if (stream && proto->instruction_size() == kBatchSize) {
+      ABSL_RETURN_IF_ERROR(FlushBatch(stream, proto));
+    }
     previous_instruction = &instruction;
   }
-  std::sort(instruction_indices->begin(), instruction_indices->end());
+  return FlushBatch(stream, proto);
 }
 
-void WriteBasicBlocks(
+absl::Status WriteBasicBlocks(
     const Instructions& instructions,
     const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto) {
+    BinExport2* proto, std::ostream* stream) {
   CHECK((instruction_indices.empty() && BasicBlock::blocks().empty()) ||
         (!instruction_indices.empty() && !BasicBlock::blocks().empty()));
-  proto->mutable_basic_block()->Reserve(BasicBlock::blocks().size());
+  if (stream == nullptr) {
+    proto->mutable_basic_block()->Reserve(BasicBlock::blocks().size());
+  }
   auto instruction_index_it = instruction_indices.begin();
   int id = 0;
   for (auto& basic_block : BasicBlock::blocks()) {
@@ -356,9 +383,13 @@ void WriteBasicBlocks(
     }
     if (!basic_block_is_invalid) {
       basic_block.second->set_id(id++);
-      *proto->add_basic_block() = proto_basic_block;
+      *proto->add_basic_block() = std::move(proto_basic_block);
+      if (stream && proto->basic_block_size() == kBatchSize) {
+        ABSL_RETURN_IF_ERROR(FlushBatch(stream, proto));
+      }
     }
   }
+  return FlushBatch(stream, proto);
 }
 
 // Translates from the internal flow graph edge type to the edge type used by
@@ -380,8 +411,11 @@ BinExport2::FlowGraph::Edge::Type FlowGraphEdgeTypeToProtoType(
   }
 }
 
-void WriteFlowGraphs(const FlowGraph& flow_graph, BinExport2* proto) {
-  proto->mutable_flow_graph()->Reserve(flow_graph.GetFunctions().size());
+absl::Status WriteFlowGraphs(const FlowGraph& flow_graph, BinExport2* proto,
+                             std::ostream* stream) {
+  if (stream == nullptr) {
+    proto->mutable_flow_graph()->Reserve(flow_graph.GetFunctions().size());
+  }
   for (const auto& address_to_function : flow_graph.GetFunctions()) {
     const Function& function = *address_to_function.second;
     if (function.GetBasicBlocks().empty() ||
@@ -436,7 +470,11 @@ void WriteFlowGraphs(const FlowGraph& flow_graph, BinExport2* proto) {
         ++back_edge;
       }
     }
+    if (stream && proto->flow_graph_size() == kBatchSize) {
+      ABSL_RETURN_IF_ERROR(FlushBatch(stream, proto));
+    }
   }
+  return FlushBatch(stream, proto);
 }
 
 // Translates from BinDetego internal call graph function type to the function
@@ -640,11 +678,7 @@ void WriteDataReferences(
     const AddressSpace& address_space,
     const std::vector<std::pair<Address, int32_t>>& instruction_indices,
     BinExport2* proto) {
-  // Cache address -> instruction mapping.
-  absl::flat_hash_map<Address, int32_t> address_to_index;
-  for (const auto& index : instruction_indices) {
-    address_to_index[index.first] = index.second;
-  }
+  auto instruction = instruction_indices.begin();
   for (const auto& reference : address_references) {
     if (reference.kind_ != TYPE_DATA) {
       continue;
@@ -653,10 +687,19 @@ void WriteDataReferences(
     if (reference.target_ == 0) {
       continue;
     }
-    const auto instruction = address_to_index.find(reference.source_);
+    while (instruction != instruction_indices.end() &&
+           instruction->first < reference.source_) {
+      ++instruction;
+    }
     // Only add data references if there is a referring instruction.
-    if (instruction == address_to_index.end()) {
+    if (instruction == instruction_indices.end() ||
+        instruction->first != reference.source_) {
       continue;
+    }
+    // As in the address lookup table, the last duplicate wins.
+    while (instruction + 1 != instruction_indices.end() &&
+           (instruction + 1)->first == reference.source_) {
+      ++instruction;
     }
     if (address_space.IsValidAddress(reference.target_)) {
       auto* proto_data_reference = proto->add_data_reference();
@@ -698,7 +741,8 @@ BinExport2::Comment::Type CommentTypeToProtoType(Comment::Type type) {
 void WriteComments(
     const CallGraph& call_graph,
     const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto) {
+    BinExport2* proto, CommentLinks* comment_links) {
+  comment_links->reserve(call_graph.GetComments().size());
   absl::flat_hash_map<const std::string*, int> comment_to_index;
   for (const Comment& comment : call_graph.GetComments()) {
     const auto [new_comment_it, inserted] =
@@ -742,9 +786,10 @@ void WriteComments(
       proto_comment->set_instruction_operand_index(operand_num);
     }
 
-    // Add back reference to comment to instruction
-    proto->mutable_instruction(instruction_index)
-        ->add_comment_index(comment_index);
+    comment_links->emplace_back(instruction_index, comment_index);
+  }
+  if (!std::is_sorted(comment_links->begin(), comment_links->end())) {
+    std::sort(comment_links->begin(), comment_links->end());
   }
 }
 
@@ -757,25 +802,6 @@ void WriteSections(const AddressSpace& address_space, BinExport2* proto) {
     section->set_flag_w(address_space.IsWritable(data.first));
     section->set_flag_x(address_space.IsExecutable(data.first));
   }
-}
-
-// Writes a binary protocol buffer to the specified filename.
-absl::Status WriteProtoToFile(const std::string& filename, BinExport2* proto) {
-  std::ofstream stream(filename, std::ios::binary | std::ios::out);
-  if (!stream.is_open() || stream.fail()) {
-    return absl::PermissionDeniedError(absl::StrCat(
-        "Cannot write to file: '", filename, "' - check permissions"));
-  }
-  if (!proto->SerializeToOstream(&stream)) {
-    return absl::UnknownError(
-        absl::StrCat("error serializing data to: '", filename, ""));
-  }
-  // Check if write was successful
-  if (stream.fail()) {
-    return absl::DataLossError(
-        absl::StrCat("Failed to write data to: '", filename, "'"));
-  }
-  return absl::OkStatus();
 }
 
 // Writes MD indices to the file. This could be made optional, but for now we
@@ -817,34 +843,65 @@ absl::Status BinExport2Writer::WriteToProto(
     const Instructions& instructions,
     const AddressReferences& address_references,
     const AddressSpace& address_space, BinExport2* proto) const {
-  auto* meta_information = proto->mutable_meta_information();
+  return BuildExport(call_graph, flow_graph, instructions, address_references,
+                     address_space, proto, nullptr);
+}
+
+absl::Status BinExport2Writer::BuildExport(
+    const CallGraph& call_graph, const FlowGraph& flow_graph,
+    const Instructions& instructions,
+    const AddressReferences& address_references,
+    const AddressSpace& address_space, BinExport2* proto,
+    std::ostream* stream) const {
+  BinExport2 scratch;
+  BinExport2* batch = stream ? &scratch : proto;
+  auto* meta_information = batch->mutable_meta_information();
   meta_information->set_executable_name(executable_filename_);
   meta_information->set_executable_id(executable_hash_);
   meta_information->set_architecture_name(architecture_);
   meta_information->set_timestamp(absl::ToUnixSeconds(absl::Now()));
 
-  WriteExpressions(proto);
-  WriteOperands(proto);
+  WriteExpressions(batch);
+  ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
+  WriteOperands(batch);
+  ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
   {
     std::vector<std::pair<std::string, int32_t>> mnemonics;
-    WriteMnemonics(instructions, &mnemonics, proto);
+    WriteMnemonics(instructions, &mnemonics, batch);
+    ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
     std::vector<std::pair<Address, int32_t>> instruction_indices;
-    WriteInstructions(flow_graph, instructions, mnemonics, address_references,
-                      &instruction_indices, proto);
-    WriteBasicBlocks(instructions, instruction_indices, proto);
-    WriteComments(call_graph, instruction_indices, proto);
+    instruction_indices.reserve(instructions.size());
+    for (const Instruction& instruction : instructions) {
+      if (!instruction.HasFlag(FLAG_INVALID)) {
+        instruction_indices.emplace_back(instruction.GetAddress(),
+                                         instruction_indices.size());
+      }
+    }
+    if (!std::is_sorted(instruction_indices.begin(),
+                        instruction_indices.end())) {
+      std::sort(instruction_indices.begin(), instruction_indices.end());
+    }
+    {
+      CommentLinks links;
+      WriteComments(call_graph, instruction_indices, proto, &links);
+      ABSL_RETURN_IF_ERROR(WriteInstructions(flow_graph, instructions, mnemonics,
+                                             address_references, links, batch,
+                                             stream));
+    }
+    ABSL_RETURN_IF_ERROR(
+        WriteBasicBlocks(instructions, instruction_indices, batch, stream));
     WriteStrings(address_references, address_space, instruction_indices, proto);
     // TODO(cblichmann): Write expression_substitutions.
     WriteDataReferences(address_references, address_space, instruction_indices,
                         proto);
   }
-  WriteFlowGraphs(flow_graph, proto);
+  ABSL_RETURN_IF_ERROR(WriteFlowGraphs(flow_graph, batch, stream));
   WriteCallGraph(call_graph, flow_graph, proto);
   WriteSections(address_space, proto);
   WriteMDIndexExtension(call_graph, flow_graph, instructions,
                         address_references, address_space, proto);
 
-  return absl::OkStatus();
+  return FlushBatch(stream, proto);
 }
 
 absl::Status BinExport2Writer::Write(
@@ -854,10 +911,19 @@ absl::Status BinExport2Writer::Write(
     const AddressSpace& address_space) {
   LOG(INFO) << "Writing to: \"" << filename_ << "\".";
 
+  std::ofstream stream(filename_, std::ios::binary | std::ios::out);
+  if (!stream) {
+    return absl::PermissionDeniedError(absl::StrCat("Cannot open ", filename_));
+  }
   BinExport2 proto;
-  ABSL_RETURN_IF_ERROR(WriteToProto(call_graph, flow_graph, instructions,
-                                    address_references, address_space, &proto));
-  return WriteProtoToFile(filename_, &proto);
+  ABSL_RETURN_IF_ERROR(BuildExport(call_graph, flow_graph, instructions,
+                                   address_references, address_space, &proto,
+                                   &stream));
+  stream.close();
+  if (!stream) {
+    return absl::DataLossError(absl::StrCat("Failed to write ", filename_));
+  }
+  return absl::OkStatus();
 }
 
 }  // namespace security::binexport

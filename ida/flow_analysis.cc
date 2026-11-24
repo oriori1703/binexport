@@ -425,6 +425,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
   }
 
   LOG(INFO) << "sorting instructions";
+  EmptyNameCache();
   SortInstructions(instructions);
 
   LOG(INFO) << "reconstructing flow graphs";
@@ -492,7 +493,6 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
 
   Operand::EmptyCache();
   Expression::EmptyCache();
-  EmptyNameCache();
 
   const auto writing_time = absl::Seconds(timer.elapsed());
   LOG(INFO) << absl::StrCat(

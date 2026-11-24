@@ -15,6 +15,7 @@
 #ifndef BINEXPORT2_WRITER_H_
 #define BINEXPORT2_WRITER_H_
 
+#include <iosfwd>
 #include <string>
 
 #include "third_party/absl/status/status.h"
@@ -49,6 +50,13 @@ class BinExport2Writer : public Writer {
                             BinExport2* proto) const;
 
  private:
+  absl::Status BuildExport(const ::CallGraph& call_graph,
+                           const ::FlowGraph& flow_graph,
+                           const ::Instructions& instructions,
+                           const AddressReferences& address_references,
+                           const AddressSpace& address_space, BinExport2* proto,
+                           std::ostream* stream) const;
+
   std::string filename_;
   std::string executable_filename_;
   std::string executable_hash_;
