@@ -123,12 +123,16 @@ void CallGraph::ScheduleEdgeAdd(Function* function, Address source,
 void CallGraph::SortEdges() { std::sort(edges_.begin(), edges_.end()); }
 
 void CallGraph::CommitEdges() {
-  std::copy(temp_edges_.begin(), temp_edges_.end(),
-            std::back_inserter<Edges>(edges_));
-  Edges().swap(temp_edges_);
-
   edges_.erase(std::remove_if(edges_.begin(), edges_.end(), EdgeFunctionIsNull),
-               edges_.end());  // Remove edges without source functions.
+               edges_.end());
+  if (edges_.empty()) {
+    edges_.swap(temp_edges_);
+  } else {
+    edges_.insert(edges_.end(), temp_edges_.begin(), temp_edges_.end());
+  }
+  Edges().swap(temp_edges_);
+  edges_.erase(std::remove_if(edges_.begin(), edges_.end(), EdgeFunctionIsNull),
+               edges_.end());
   SortEdges();
 
   // Remove duplicates.

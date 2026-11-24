@@ -19,6 +19,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 // clang-format off
@@ -154,8 +155,8 @@ bool IsUnconditionalJump(const insn_t& instruction) {
 void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
                  FlowGraph* flow_graph, CallGraph* call_graph,
                  AddressReferences* address_references,
-                 EntryPointManager* entry_point_adder,
-                 const ModuleMap& modules) {
+                 EntryPointManager* entry_point_adder, const ModuleMap& modules,
+                 bool record_branch_references) {
   const bool unconditional_jump = IsUnconditionalJump(ida_instruction);
   int num_out_edges = 0;
   xrefblk_t xref;
@@ -180,9 +181,11 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
          ok && xref.iscode; ok = xref.next_from()) {
       flow_graph->AddEdge(FlowGraphEdge(ida_instruction.ea, xref.to,
                                         FlowGraphEdge::TYPE_SWITCH));
-      address_references->emplace_back(
-          ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
-          xref.to, TYPE_SWITCH);
+      if (record_branch_references) {
+        address_references->emplace_back(
+            ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
+            xref.to, TYPE_SWITCH);
+      }
       entry_point_adder->Add(xref.to, EntryPoint::Source::JUMP_TABLE);
       table_address = std::min(table_address, xref.to);
       handled = true;
@@ -232,9 +235,12 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
         if (unconditional_jump) {
           flow_graph->AddEdge(FlowGraphEdge(source_address, xref.to,
                                             FlowGraphEdge::TYPE_UNCONDITIONAL));
-          address_references->emplace_back(
-              ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
-              xref.to, TYPE_UNCONDITIONAL);
+          if (record_branch_references) {
+            address_references->emplace_back(
+                ida_instruction.ea,
+                GetSourceExpressionId(*instruction, xref.to), xref.to,
+                TYPE_UNCONDITIONAL);
+          }
           handled = true;
         } else {
           Address next_address = instruction->GetNextInstruction();
@@ -251,13 +257,16 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
                                             FlowGraphEdge::TYPE_FALSE));
           flow_graph->AddEdge(
               FlowGraphEdge(source_address, xref.to, FlowGraphEdge::TYPE_TRUE));
-          address_references->emplace_back(
-              ida_instruction.ea,
-              GetSourceExpressionId(*instruction, next_address), next_address,
-              TYPE_FALSE);
-          address_references->emplace_back(
-              ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
-              xref.to, TYPE_TRUE);
+          if (record_branch_references) {
+            address_references->emplace_back(
+                ida_instruction.ea,
+                GetSourceExpressionId(*instruction, next_address), next_address,
+                TYPE_FALSE);
+            address_references->emplace_back(
+                ida_instruction.ea,
+                GetSourceExpressionId(*instruction, xref.to), xref.to,
+                TYPE_TRUE);
+          }
           handled = true;
         }
         entry_point_adder->Add(xref.to, EntryPoint::Source::JUMP_DIRECT);
@@ -328,10 +337,11 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
 
     size_t segment_size = segment->end_ea - segment->start_ea;
     std::vector<Byte> section_bytes = GetSectionBytes(segment->start_ea);
+    size_t flags_size = section_bytes.size();
 
     // Only add to address_space if there's actual data.
     if (!section_bytes.empty()) {
-      address_space.AddMemoryBlock(segment->start_ea, section_bytes,
+      address_space.AddMemoryBlock(segment->start_ea, std::move(section_bytes),
                                    GetPermissions(segment));
     }
 
@@ -343,7 +353,6 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
     // For flags, use the actual loaded data size, not the virtual segment size.
     // This prevents allocating huge amounts of memory for virtual address
     // spaces.
-    size_t flags_size = section_bytes.empty() ? 0 : section_bytes.size();
     if (flags_size == 0 && segment_size <= kMaxReasonableSegmentSize) {
       // If no section bytes but segment size is reasonable, use segment size
       // (this handles cases where the segment exists but GetSectionBytes
@@ -389,6 +398,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
   }
 
   LOG(INFO) << "flow analysis";
+  const bool record_branch_references = writer->NeedsBranchReferences();
   for (EntryPointManager entry_point_adder(entry_points, "flow analysis");
        !entry_points->empty();) {
     const Address address = entry_points->back().address_;
@@ -409,7 +419,8 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
       continue;
     }
     AnalyzeFlow(ida_instruction, &new_instruction, flow_graph, call_graph,
-                &address_references, &entry_point_adder, modules);
+                &address_references, &entry_point_adder, modules,
+                record_branch_references);
     call_graph->AddStringReference(address, GetStringReference(address));
     if (export_comments) {
       GetComments(ida_instruction, &call_graph->GetComments());
@@ -426,6 +437,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
 
   LOG(INFO) << "sorting instructions";
   EmptyNameCache();
+  EntryPoints().swap(*entry_points);
   SortInstructions(instructions);
 
   LOG(INFO) << "reconstructing flow graphs";

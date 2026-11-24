@@ -15,7 +15,9 @@
 #include "third_party/zynamics/binexport/operand.h"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
+#include <utility>
 
 #include "third_party/absl/container/flat_hash_set.h"
 #include "third_party/absl/log/check.h"
@@ -44,10 +46,12 @@ Operand::Operand(const Expressions& expressions)
 }
 
 Operand* Operand::CreateOperand(const Expressions& expressions) {
-  std::string signature;
-  signature.reserve(expressions.size() * 18 /* bytes for a single signature */);
-  for (auto* expression : expressions) {
-    signature.append(expression->CreateSignature());
+  // Expressions are already interned. Their IDs identify the same ordered
+  // sequence without retaining another copy of each expression signature.
+  std::string signature(expressions.size() * sizeof(uint32_t), '\0');
+  for (size_t i = 0; i < expressions.size(); ++i) {
+    const uint32_t id = expressions[i]->GetId();
+    std::memcpy(&signature[i * sizeof(id)], &id, sizeof(id));
   }
 
   if (auto it = operand_cache_.find(signature); it != operand_cache_.end()) {
@@ -57,7 +61,7 @@ Operand* Operand::CreateOperand(const Expressions& expressions) {
   Operand operand(expressions);
   // Simply count how many objects are already in the cache.
   operand.id_ = ++global_id_;
-  return &operand_cache_.emplace(signature, operand).first->second;
+  return &operand_cache_.emplace(std::move(signature), operand).first->second;
 }
 
 void Operand::EmptyCache() {

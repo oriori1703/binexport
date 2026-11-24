@@ -146,51 +146,69 @@ std::vector<Address> FlowGraph::FindBasicBlockBreaks(
   // Addresses where a basic block break should occur.
   std::vector<Address> basic_block_breaks;
 
-  // Find resynchronization points. Typically there should only ever be one
-  // incoming code flow per instruction. Except when we have overlapping
-  // instructions. A synchronization point is when two such sequences of
-  // overlapping instructions eventually align again and merge into a single
-  // instruction stream. We track only 32 bytes to keep the map small and
-  // because x86 instructions cannot be larger than that (and presumably no
-  // other instruction set either).
-  // Since we do this globally without having functions we could end up with
-  // basic block breaks that are not warranted by any of the functions in the
-  // final disassembly. This is unfortunate, but not dangerous, as the
-  // disassembly is still correct, just with spurious edges.
-  // Note: we cannot use [flat, node]_hash_map here since we repeatedly iterate
-  // over a map from which (possibly) a lot of elements have been erased.
-  // This has a complexity of O(num_elements) for unordered_map, but has
-  // O(num_deleted_elements + num_elements) complexity for the other maps.
-  // TODO(jannewger): performance of the algorithm below is non-ideal and should
-  // be improved.
-  std::unordered_map<Address, int> incoming_code_flows;
+  // Strictly increasing fall-through targets cannot resynchronize. Avoid
+  // building the overlap table at all in the common non-overlapping case.
+  bool may_overlap = false;
+  Address previous_target = 0;
+  bool seen_target = false;
   for (const auto& instruction : *instructions) {
-    const Address address = instruction.GetAddress();
-    const Address flow_address = instruction.GetNextInstruction();
-    for (auto it = incoming_code_flows.begin(), end = incoming_code_flows.end();
-         it != end;) {
-      if (it->second > 1) {
-        // More than one incoming code flow to this instruction -> the preceding
-        // instructions must have been overlapping.
-        basic_block_breaks.emplace_back(it->first);
-      } else if (it->first + 32 > address) {
-        // We are still within a 32 bytes trailing window of the current
-        // instruction, thus we keep the instruction in the map as it could
-        // potentially still overlap.
-        break;
-      }
-      it = incoming_code_flows.erase(it);
+    if (!instruction.IsFlow()) continue;
+    const Address target = instruction.GetNextInstruction();
+    if (seen_target && target <= previous_target) {
+      may_overlap = true;
+      break;
     }
-    if (instruction.IsFlow()) {
-      ++incoming_code_flows[flow_address];
-    }
+    previous_target = target;
+    seen_target = true;
   }
+  if (may_overlap) {
+    // Find resynchronization points. Typically there should only ever be one
+    // incoming code flow per instruction. Except when we have overlapping
+    // instructions. A synchronization point is when two such sequences of
+    // overlapping instructions eventually align again and merge into a single
+    // instruction stream. We track only 32 bytes to keep the map small and
+    // because x86 instructions cannot be larger than that (and presumably no
+    // other instruction set either).
+    // Since we do this globally without having functions we could end up with
+    // basic block breaks that are not warranted by any of the functions in the
+    // final disassembly. This is unfortunate, but not dangerous, as the
+    // disassembly is still correct, just with spurious edges.
+    // Note: we cannot use [flat, node]_hash_map here since we repeatedly
+    // iterate over a map from which (possibly) a lot of elements have been
+    // erased. This has a complexity of O(num_elements) for unordered_map, but
+    // has O(num_deleted_elements + num_elements) complexity for the other maps.
+    // TODO(jannewger): performance of the algorithm below is non-ideal and
+    // should be improved.
+    std::unordered_map<Address, int> incoming_code_flows;
+    for (const auto& instruction : *instructions) {
+      const Address address = instruction.GetAddress();
+      const Address flow_address = instruction.GetNextInstruction();
+      for (auto it = incoming_code_flows.begin(),
+                end = incoming_code_flows.end();
+           it != end;) {
+        if (it->second > 1) {
+          // More than one incoming code flow to this instruction -> the
+          // preceding instructions must have been overlapping.
+          basic_block_breaks.emplace_back(it->first);
+        } else if (it->first + 32 > address) {
+          // We are still within a 32 bytes trailing window of the current
+          // instruction, thus we keep the instruction in the map as it could
+          // potentially still overlap.
+          break;
+        }
+        it = incoming_code_flows.erase(it);
+      }
+      if (instruction.IsFlow()) {
+        ++incoming_code_flows[flow_address];
+      }
+    }
 
-  // If we've had overlapping code in the final bytes of the executable the
-  // above loop will miss it. So we deal with those trailing bytes here.
-  for (const auto incoming_code_flow : incoming_code_flows) {
-    if (incoming_code_flow.second > 1) {
-      basic_block_breaks.emplace_back(incoming_code_flow.first);
+    // If we've had overlapping code in the final bytes of the executable the
+    // above loop will miss it. So we deal with those trailing bytes here.
+    for (const auto incoming_code_flow : incoming_code_flows) {
+      if (incoming_code_flow.second > 1) {
+        basic_block_breaks.emplace_back(incoming_code_flow.first);
+      }
     }
   }
 

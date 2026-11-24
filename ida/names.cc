@@ -42,6 +42,7 @@
 
 #include "third_party/absl/container/btree_map.h"
 #include "third_party/absl/container/flat_hash_map.h"
+#include "third_party/absl/hash/hash.h"
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/strings/ascii.h"
 #include "third_party/absl/strings/str_cat.h"
@@ -390,11 +391,12 @@ std::string GetDemangledName(Address address) {
 
 namespace {
 
-// The name and the kind of each address an operand has referred to so far.
-// Both come from the database alone, and the same call targets and constants
-// turn up in operand after operand, so each is looked up once per export.
-absl::flat_hash_map<Address, Name>& OperandNameCache(bool user_names_only) {
-  static auto* caches = new absl::flat_hash_map<Address, Name>[2];
+// Shard the name cache so evicting cold names leaves most hot entries intact.
+constexpr size_t kNameCacheShards = 64;
+constexpr size_t kNamesPerShard = 1024;
+using NameCache = absl::flat_hash_map<Address, Name>;
+NameCache* OperandNameCache(bool user_names_only) {
+  static auto* caches = new NameCache[2][kNameCacheShards];
   return caches[user_names_only ? 1 : 0];
 }
 
@@ -404,17 +406,20 @@ Name LookupOperandName(Address immediate, bool user_names_only);
 
 void EmptyNameCache() {
   for (const bool user_names_only : {false, true}) {
-    absl::flat_hash_map<Address, Name>().swap(
-        OperandNameCache(user_names_only));
+    for (size_t i = 0; i < kNameCacheShards; ++i) {
+      NameCache().swap(OperandNameCache(user_names_only)[i]);
+    }
   }
 }
 
 Name GetName(Address /* address */, Address immediate,
              uint8_t /* operand_num */, bool user_names_only) {
-  auto& cache = OperandNameCache(user_names_only);
+  auto& cache = OperandNameCache(
+      user_names_only)[absl::HashOf(immediate) % kNameCacheShards];
   if (const auto found = cache.find(immediate); found != cache.end()) {
     return found->second;
   }
+  if (cache.size() == kNamesPerShard) cache.clear();
   return cache
       .emplace(immediate, LookupOperandName(immediate, user_names_only))
       .first->second;

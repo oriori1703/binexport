@@ -34,9 +34,8 @@ class AddressSpace {
   using Data = absl::btree_map<Address, MemoryBlock>;
   using Flags = absl::flat_hash_map<Address, int>;
 
-  // Copies the block. Returns true iff the block was added successfully, false
-  // if the block overlaps with existing memory.
-  bool AddMemoryBlock(Address address, const MemoryBlock& block, int flags);
+  // Returns false if the block overlaps with existing memory.
+  bool AddMemoryBlock(Address address, MemoryBlock block, int flags);
 
   // Returns the memory block containing address.
   Data::const_iterator GetMemoryBlock(Address address) const;

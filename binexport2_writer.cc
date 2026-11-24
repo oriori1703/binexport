@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <fstream>
 #include <ios>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -319,16 +320,66 @@ absl::Status WriteInstructions(
   return FlushBatch(stream, proto);
 }
 
-absl::Status WriteBasicBlocks(
-    const Instructions& instructions,
-    const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto, std::ostream* stream) {
-  CHECK((instruction_indices.empty() && BasicBlock::blocks().empty()) ||
-        (!instruction_indices.empty() && !BasicBlock::blocks().empty()));
+// For a sorted sequence of valid instructions, position is already both the
+// search index and the protobuf index. Allocate remapping arrays only when
+// filtering or sorting changes those positions.
+class InstructionIndex {
+ public:
+  explicit InstructionIndex(const Instructions& instructions)
+      : instructions_(instructions), size_(instructions.size()) {
+    if (std::any_of(
+            instructions.begin(), instructions.end(),
+            [](const Instruction& i) { return i.HasFlag(FLAG_INVALID); })) {
+      for (int i = 0; i < size_; ++i) {
+        if (!instructions[i].HasFlag(FLAG_INVALID)) valid_.push_back(i);
+      }
+      size_ = valid_.size();
+    }
+    for (int i = 1; i < size_; ++i) {
+      if (address(i) >= address(i - 1)) continue;
+      order_.resize(size_);
+      std::iota(order_.begin(), order_.end(), 0);
+      std::sort(order_.begin(), order_.end(), [&](int a, int b) {
+        return std::make_pair(AddressAtIndex(a), a) <
+               std::make_pair(AddressAtIndex(b), b);
+      });
+      break;
+    }
+  }
+
+  int size() const { return size_; }
+  int index(int pos) const { return order_.empty() ? pos : order_[pos]; }
+  Address address(int pos) const { return AddressAtIndex(index(pos)); }
+  int LowerBound(Address target) const {
+    int lo = 0, hi = size_;
+    while (lo < hi) {
+      const int mid = lo + (hi - lo) / 2;
+      if (address(mid) < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+ private:
+  Address AddressAtIndex(int index) const {
+    return instructions_[valid_.empty() ? index : valid_[index]].GetAddress();
+  }
+  const Instructions& instructions_;
+  int size_;
+  std::vector<int> valid_;
+  std::vector<int> order_;
+};
+
+absl::Status WriteBasicBlocks(const InstructionIndex& instruction_indices,
+                              BinExport2* proto, std::ostream* stream) {
+  CHECK_EQ(instruction_indices.size() == 0, BasicBlock::blocks().empty());
   if (stream == nullptr) {
     proto->mutable_basic_block()->Reserve(BasicBlock::blocks().size());
   }
-  auto instruction_index_it = instruction_indices.begin();
+  int pos = 0;
   int id = 0;
   for (auto& basic_block : BasicBlock::blocks()) {
     // Normally, cache elements should not be modified as changing the objects
@@ -344,16 +395,13 @@ absl::Status WriteBasicBlocks(
         basic_block_is_invalid = true;
         break;
       }
-      if (instruction_index_it == instruction_indices.end() ||
-          instruction.GetAddress() != instruction_index_it->first) {
-        instruction_index_it =
-            lower_bound(instruction_indices.begin(), instruction_indices.end(),
-                        std::make_pair(instruction.GetAddress(), 0));
+      if (pos == instruction_indices.size() ||
+          instruction.GetAddress() != instruction_indices.address(pos)) {
+        pos = instruction_indices.LowerBound(instruction.GetAddress());
       }
-      QCHECK(instruction_index_it != instruction_indices.end());
-      QCHECK_EQ(instruction_index_it->first, instruction.GetAddress());
-      const int instruction_index = instruction_index_it->second;
-      ++instruction_index_it;
+      QCHECK_LT(pos, instruction_indices.size());
+      QCHECK_EQ(instruction_indices.address(pos), instruction.GetAddress());
+      const int instruction_index = instruction_indices.index(pos++);
 
       if (begin_index < 0) {
         begin_index = instruction_index;
@@ -611,11 +659,10 @@ void WriteCallGraph(const CallGraph& call_graph, const FlowGraph& flow_graph,
   }
 }
 
-void WriteStrings(
-    const AddressReferences& address_references,
-    const AddressSpace& address_space,
-    const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto) {
+void WriteStrings(const AddressReferences& address_references,
+                  const AddressSpace& address_space,
+                  const InstructionIndex& instruction_indices,
+                  BinExport2* proto) {
   absl::flat_hash_map<std::string, int> string_to_string_index;
   for (const auto& reference : address_references) {
     if (reference.kind_ != TYPE_DATA_STRING &&
@@ -627,13 +674,11 @@ void WriteStrings(
     if (reference.size_ <= 0) {
       continue;
     }
-    const auto instruction =
-        lower_bound(instruction_indices.begin(), instruction_indices.end(),
-                    std::make_pair(reference.source_, 0));
+    const int pos = instruction_indices.LowerBound(reference.source_);
     // Only add strings and string references if there is an instruction
     // actually referencing the string.
-    if (instruction == instruction_indices.end() ||
-        instruction->first != reference.source_) {
+    if (pos == instruction_indices.size() ||
+        instruction_indices.address(pos) != reference.source_) {
       continue;
     }
 
@@ -664,7 +709,8 @@ void WriteStrings(
       proto->add_string_table(it.first->first);
     }
     auto* proto_string_reference = proto->add_string_reference();
-    proto_string_reference->set_instruction_index(instruction->second);
+    proto_string_reference->set_instruction_index(
+        instruction_indices.index(pos));
     proto_string_reference->set_instruction_operand_index(
         reference.source_operand_);
     proto_string_reference->set_operand_expression_index(
@@ -673,12 +719,11 @@ void WriteStrings(
   }
 }
 
-void WriteDataReferences(
-    const AddressReferences& address_references,
-    const AddressSpace& address_space,
-    const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto) {
-  auto instruction = instruction_indices.begin();
+void WriteDataReferences(const AddressReferences& address_references,
+                         const AddressSpace& address_space,
+                         const InstructionIndex& instruction_indices,
+                         BinExport2* proto) {
+  int pos = 0;
   for (const auto& reference : address_references) {
     if (reference.kind_ != TYPE_DATA) {
       continue;
@@ -687,23 +732,24 @@ void WriteDataReferences(
     if (reference.target_ == 0) {
       continue;
     }
-    while (instruction != instruction_indices.end() &&
-           instruction->first < reference.source_) {
-      ++instruction;
+    while (pos < instruction_indices.size() &&
+           instruction_indices.address(pos) < reference.source_) {
+      ++pos;
     }
     // Only add data references if there is a referring instruction.
-    if (instruction == instruction_indices.end() ||
-        instruction->first != reference.source_) {
+    if (pos == instruction_indices.size() ||
+        instruction_indices.address(pos) != reference.source_) {
       continue;
     }
     // As in the address lookup table, the last duplicate wins.
-    while (instruction + 1 != instruction_indices.end() &&
-           (instruction + 1)->first == reference.source_) {
-      ++instruction;
+    while (pos + 1 < instruction_indices.size() &&
+           instruction_indices.address(pos + 1) == reference.source_) {
+      ++pos;
     }
     if (address_space.IsValidAddress(reference.target_)) {
       auto* proto_data_reference = proto->add_data_reference();
-      proto_data_reference->set_instruction_index(instruction->second);
+      proto_data_reference->set_instruction_index(
+          instruction_indices.index(pos));
       proto_data_reference->set_address(reference.target_);
     }
   }
@@ -738,11 +784,17 @@ BinExport2::Comment::Type CommentTypeToProtoType(Comment::Type type) {
   }
 }
 
-void WriteComments(
-    const CallGraph& call_graph,
-    const std::vector<std::pair<Address, int32_t>>& instruction_indices,
-    BinExport2* proto, CommentLinks* comment_links) {
+struct CommentRecord {
+  int instruction_index;
+  int string_index;
+};
+
+void IndexComments(const CallGraph& call_graph,
+                   const InstructionIndex& instruction_indices,
+                   BinExport2* proto, CommentLinks* comment_links,
+                   std::vector<CommentRecord>* records) {
   comment_links->reserve(call_graph.GetComments().size());
+  records->reserve(call_graph.GetComments().size());
   absl::flat_hash_map<const std::string*, int> comment_to_index;
   for (const Comment& comment : call_graph.GetComments()) {
     const auto [new_comment_it, inserted] =
@@ -750,19 +802,25 @@ void WriteComments(
     if (inserted) {
       proto->add_string_table(*comment.comment);
     }
-    const auto instruction_it =
-        lower_bound(instruction_indices.begin(), instruction_indices.end(),
-                    std::make_pair(comment.address, 0));
-    QCHECK(instruction_it != instruction_indices.end());
+    const int pos = instruction_indices.LowerBound(comment.address);
+    QCHECK_LT(pos, instruction_indices.size());
+    const int index = instruction_indices.index(pos);
+    comment_links->emplace_back(index, records->size());
+    records->push_back({index, new_comment_it->second});
+  }
+  if (!std::is_sorted(comment_links->begin(), comment_links->end())) {
+    std::sort(comment_links->begin(), comment_links->end());
+  }
+}
 
-    const Address instruction_index = instruction_it->second;
-    const int string_table_index = new_comment_it->second;
-
-    // Write rich comment structure for BinDiff.
-    const int comment_index = proto->comment_size();
+absl::Status WriteComments(const Comments& comments,
+                           const std::vector<CommentRecord>& records,
+                           BinExport2* proto, std::ostream* stream) {
+  for (size_t i = 0; i < comments.size(); ++i) {
+    const Comment& comment = comments[i];
     auto* proto_comment = proto->add_comment();
-    proto_comment->set_instruction_index(instruction_index);
-    proto_comment->set_string_table_index(string_table_index);
+    proto_comment->set_instruction_index(records[i].instruction_index);
+    proto_comment->set_string_table_index(records[i].string_index);
     proto_comment->set_type(CommentTypeToProtoType(comment.type));
     proto_comment->set_repeatable(comment.repeatable);
 
@@ -786,11 +844,11 @@ void WriteComments(
       proto_comment->set_instruction_operand_index(operand_num);
     }
 
-    comment_links->emplace_back(instruction_index, comment_index);
+    if (stream && proto->comment_size() == kBatchSize) {
+      ABSL_RETURN_IF_ERROR(FlushBatch(stream, proto));
+    }
   }
-  if (!std::is_sorted(comment_links->begin(), comment_links->end())) {
-    std::sort(comment_links->begin(), comment_links->end());
-  }
+  return FlushBatch(stream, proto);
 }
 
 void WriteSections(const AddressSpace& address_space, BinExport2* proto) {
@@ -865,31 +923,20 @@ absl::Status BinExport2Writer::BuildExport(
   ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
   WriteOperands(batch);
   ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
+  std::vector<CommentRecord> comments;
   {
     std::vector<std::pair<std::string, int32_t>> mnemonics;
     WriteMnemonics(instructions, &mnemonics, batch);
     ABSL_RETURN_IF_ERROR(FlushBatch(stream, batch));
-    std::vector<std::pair<Address, int32_t>> instruction_indices;
-    instruction_indices.reserve(instructions.size());
-    for (const Instruction& instruction : instructions) {
-      if (!instruction.HasFlag(FLAG_INVALID)) {
-        instruction_indices.emplace_back(instruction.GetAddress(),
-                                         instruction_indices.size());
-      }
-    }
-    if (!std::is_sorted(instruction_indices.begin(),
-                        instruction_indices.end())) {
-      std::sort(instruction_indices.begin(), instruction_indices.end());
-    }
+    const InstructionIndex instruction_indices(instructions);
     {
       CommentLinks links;
-      WriteComments(call_graph, instruction_indices, proto, &links);
+      IndexComments(call_graph, instruction_indices, proto, &links, &comments);
       ABSL_RETURN_IF_ERROR(WriteInstructions(flow_graph, instructions, mnemonics,
                                              address_references, links, batch,
                                              stream));
     }
-    ABSL_RETURN_IF_ERROR(
-        WriteBasicBlocks(instructions, instruction_indices, batch, stream));
+    ABSL_RETURN_IF_ERROR(WriteBasicBlocks(instruction_indices, batch, stream));
     WriteStrings(address_references, address_space, instruction_indices, proto);
     // TODO(cblichmann): Write expression_substitutions.
     WriteDataReferences(address_references, address_space, instruction_indices,
@@ -898,6 +945,9 @@ absl::Status BinExport2Writer::BuildExport(
   ABSL_RETURN_IF_ERROR(WriteFlowGraphs(flow_graph, batch, stream));
   WriteCallGraph(call_graph, flow_graph, proto);
   WriteSections(address_space, proto);
+  ABSL_RETURN_IF_ERROR(FlushBatch(stream, proto));
+  ABSL_RETURN_IF_ERROR(
+      WriteComments(call_graph.GetComments(), comments, proto, stream));
   WriteMDIndexExtension(call_graph, flow_graph, instructions,
                         address_references, address_space, proto);
 

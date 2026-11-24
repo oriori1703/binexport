@@ -33,6 +33,8 @@ class Writer {
 
   virtual ~Writer() = default;
 
+  virtual bool NeedsBranchReferences() const { return true; }
+
   virtual absl::Status Write(const CallGraph& call_graph,
                              const FlowGraph& flow_graph,
                              const detego::Instructions& instructions,

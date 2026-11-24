@@ -15,10 +15,11 @@
 #include "third_party/zynamics/binexport/virtual_memory.h"
 
 #include <cstddef>
+#include <utility>
 
 #include "third_party/zynamics/binexport/util/types.h"
 
-bool AddressSpace::AddMemoryBlock(Address address, const MemoryBlock& block,
+bool AddressSpace::AddMemoryBlock(Address address, MemoryBlock block,
                                   int flags) {
   auto it = data_.upper_bound(address);
   if (it != data_.end() && it->first < address + block.size()) {
@@ -33,7 +34,7 @@ bool AddressSpace::AddMemoryBlock(Address address, const MemoryBlock& block,
     }
   }
 
-  return data_.emplace(address, block).second &&
+  return data_.emplace(address, std::move(block)).second &&
          flags_.emplace(address, flags).second;
 }
 

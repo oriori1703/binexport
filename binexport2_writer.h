@@ -36,6 +36,8 @@ class BinExport2Writer : public Writer {
                    const std::string& executable_hash,
                    const std::string& architecture);
 
+  bool NeedsBranchReferences() const override { return false; }
+
   absl::Status Write(const ::CallGraph& call_graph,
                      const ::FlowGraph& flow_graph,
                      const ::Instructions& instructions,
