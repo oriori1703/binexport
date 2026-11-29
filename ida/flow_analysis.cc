@@ -152,16 +152,26 @@ bool IsUnconditionalJump(const insn_t& instruction) {
   return count == 1;
 }
 
-// Returns whether a jump from `source` to `target` leaves the piece of code it
-// is in: the function, or the function chunk if IDA split the function into
-// several. A jump within the same piece, back to its start included, is
-// ordinary control flow.
+// Returns whether a jump from `source` to `target` is a call that does not come
+// back, see TailCalls. A jump within the same function or chunk, back to its
+// start included, is ordinary control flow.
 //
 // What several functions jump to, a shared epilogue for example, IDA makes a
 // function of its own, or a chunk of one of the functions, or leaves in the
 // middle of whatever comes before it. Which of these it does for the same code
-// differs from one database to the next, so the export must not depend on it.
-bool IsTailCall(ea_t source, ea_t target) {
+// differs from one database to the next.
+bool IsTailCall(ea_t source, ea_t target, TailCalls tail_calls) {
+  if (tail_calls == TailCalls::kFollow) {
+    return false;
+  }
+  if (tail_calls == TailCalls::kToFunctionStart) {
+    const func_t* target_function = get_func(target);
+    if (!target_function || target_function->start_ea != target) {
+      return false;
+    }
+    const func_t* source_function = get_func(source);
+    return !source_function || source_function->start_ea != target;
+  }
   // get_fchunk() may return a pointer that the next call invalidates.
   const func_t* target_chunk = get_fchunk(target);
   const ea_t target_start = target_chunk ? target_chunk->start_ea : BADADDR;
@@ -174,7 +184,7 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
                  FlowGraph* flow_graph, CallGraph* call_graph,
                  AddressReferences* address_references,
                  EntryPointManager* entry_point_adder, const ModuleMap& modules,
-                 bool record_branch_references, bool follow_tail_calls) {
+                 bool record_branch_references, TailCalls tail_calls) {
   const bool unconditional_jump = IsUnconditionalJump(ida_instruction);
   int num_out_edges = 0;
   xrefblk_t xref;
@@ -240,12 +250,11 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
             xref.to, TYPE_CALL_DIRECT);
         handled = true;
       } else if ((xref.type == fl_JN || xref.type == fl_JF) &&
-                 !follow_tail_calls &&
-                 IsTailCall(ida_instruction.ea, xref.to)) {
-        // A jump out of the function or function chunk it is in is a call
-        // that does not come back, and what it jumps to is a function.
-        // Following it instead would make the code there part of this
-        // function, and of every other function that jumps to it. Without an
+                 IsTailCall(ida_instruction.ea, xref.to, tail_calls)) {
+        // A call that does not come back, to what is a function of the
+        // export from here on. Following the jump instead would make the code
+        // there part of this function, and of every other function that jumps
+        // to it. Without an
         // edge an unconditional jump ends its function here, and a conditional
         // one flows on to the next instruction the way a call does.
         call_graph->AddFunction(xref.to);
@@ -348,7 +357,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
                             Writer* writer, detego::Instructions* instructions,
                             FlowGraph* flow_graph, CallGraph* call_graph,
                             FlowGraph::NoReturnHeuristic noreturn_heuristic,
-                            bool export_comments, bool follow_tail_calls) {
+                            bool export_comments, TailCalls tail_calls) {
   Timer<> timer;
   AddressReferences address_references;
   EmptyNameCache();
@@ -455,7 +464,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
     }
     AnalyzeFlow(ida_instruction, &new_instruction, flow_graph, call_graph,
                 &address_references, &entry_point_adder, modules,
-                record_branch_references, follow_tail_calls);
+                record_branch_references, tail_calls);
     call_graph->AddStringReference(address, GetStringReference(address));
     if (export_comments) {
       GetComments(ida_instruction, &call_graph->GetComments());

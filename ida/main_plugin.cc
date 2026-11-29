@@ -121,7 +121,7 @@ absl::Status ExportIdb(Writer* writer) {
           ? FlowGraph::NoReturnHeuristic::kNopsAfterCall
           : FlowGraph::NoReturnHeuristic::kNone,
       Plugin::instance()->export_comments(),
-      Plugin::instance()->follow_tail_calls()));
+      Plugin::instance()->tail_calls()));
 
   LOG(INFO) << absl::StrCat(
       GetModuleName(), ": exported ", flow_graph.GetFunctions().size(),
@@ -322,8 +322,14 @@ bool Plugin::Init() {
     export_comments_ = comments != "FALSE";
   }
 
-  follow_tail_calls_ =
-      absl::AsciiStrToUpper(GetArgument("FollowTailCalls")) == "TRUE";
+  if (const auto tail_calls = absl::AsciiStrToUpper(GetArgument("TailCalls"));
+      tail_calls == "FOLLOW") {
+    tail_calls_ = TailCalls::kFollow;
+  } else if (tail_calls == "FUNCTIONS") {
+    tail_calls_ = TailCalls::kToFunctionStart;
+  } else if (!tail_calls.empty() && tail_calls != "CHUNKS") {
+    msg("BinExport: unknown value for BinExportTailCalls, using CHUNKS\n");
+  }
 
   LOG(INFO) << kBinExportName << " " << kBinExportDetailedVersion << ", "
             << kBinExportCopyright;

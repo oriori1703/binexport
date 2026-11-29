@@ -663,7 +663,7 @@ class TailCallTest : public IdaTest {
                         /*flow_to_next=*/false);
   }
 
-  void Analyze(bool follow_tail_calls, FlowGraph* flow_graph,
+  void Analyze(TailCalls tail_calls, FlowGraph* flow_graph,
                CallGraph* call_graph) {
     EntryPoints entry_points;
     {
@@ -676,7 +676,7 @@ class TailCallTest : public IdaTest {
     ASSERT_THAT(AnalyzeFlowIda(&entry_points, InitModuleMap(), &dump_writer,
                                &instructions_, flow_graph, call_graph,
                                FlowGraph::NoReturnHeuristic::kNone,
-                               /*export_comments=*/false, follow_tail_calls),
+                               /*export_comments=*/false, tail_calls),
                 IsOk());
   }
 
@@ -685,10 +685,17 @@ class TailCallTest : public IdaTest {
   Instructions instructions_;
 };
 
-TEST_F(TailCallTest, JumpToAnotherFunctionIsACall) {
+class TailCallModeTest : public TailCallTest,
+                         public ::testing::WithParamInterface<TailCalls> {};
+
+INSTANTIATE_TEST_SUITE_P(Modes, TailCallModeTest,
+                         ::testing::Values(TailCalls::kToFunctionStart,
+                                           TailCalls::kOutOfChunk));
+
+TEST_P(TailCallModeTest, JumpToAnotherFunctionIsACall) {
   FlowGraph flow_graph;
   CallGraph call_graph;
-  Analyze(/*follow_tail_calls=*/false, &flow_graph, &call_graph);
+  Analyze(GetParam(), &flow_graph, &call_graph);
 
   const Function* caller = flow_graph.GetFunction(0x1000);
   ASSERT_NE(caller, nullptr);
@@ -708,7 +715,7 @@ TEST_F(TailCallTest, JumpToAnotherFunctionIsACall) {
 TEST_F(TailCallTest, FollowTailCallsIncludesTheOtherFunction) {
   FlowGraph flow_graph;
   CallGraph call_graph;
-  Analyze(/*follow_tail_calls=*/true, &flow_graph, &call_graph);
+  Analyze(TailCalls::kFollow, &flow_graph, &call_graph);
 
   const Function* caller = flow_graph.GetFunction(0x1000);
   ASSERT_NE(caller, nullptr);

@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <string>
 
+#include "third_party/zynamics/binexport/ida/flow_analysis.h"
 #include "third_party/zynamics/binexport/ida/plugin.h"
 
 namespace security::binexport {
@@ -38,7 +39,7 @@ class Plugin : public IdaPlugin<Plugin> {
 
   bool export_comments() const { return export_comments_; }
 
-  bool follow_tail_calls() const { return follow_tail_calls_; }
+  TailCalls tail_calls() const { return tail_calls_; }
 
  private:
   bool alsologtostderr_ = false;
@@ -54,10 +55,9 @@ class Plugin : public IdaPlugin<Plugin> {
   // so -OBinExportComments:FALSE leaves them out.
   bool export_comments_ = true;
 
-  // Whether a function that jumps to another function also includes that
-  // function's code. Off by default, set by the plugin option
-  // BinExportFollowTailCalls:TRUE.
-  bool follow_tail_calls_ = false;
+  // What a jump out of a function means for the export, see TailCalls. Set
+  // by the plugin option BinExportTailCalls to FOLLOW, FUNCTIONS or CHUNKS.
+  TailCalls tail_calls_ = TailCalls::kOutOfChunk;
 };
 
 }  // namespace security::binexport

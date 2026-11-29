@@ -34,12 +34,28 @@ using ModuleMap = absl::btree_map<Address, std::string>;
 // Creates a map "function address" -> "module name"
 ModuleMap InitModuleMap();
 
+// What a jump that leaves the code it is in means for the export.
+enum class TailCalls {
+  // Nothing: the code it jumps to becomes part of the function that jumps,
+  // and of every other function that jumps there.
+  kFollow,
+  // A jump to the start of another function is a call that does not come
+  // back. This relies on the function starts being the same for the same
+  // code, which they are in a database whose function boundaries have been
+  // normalized, and often are not in one IDA analyzed by itself.
+  kToFunctionStart,
+  // A jump out of the function or function chunk it is in is such a call, and
+  // what it jumps to is a function of the export. This does not depend on
+  // whether IDA made the target a function, a chunk, or neither.
+  kOutOfChunk,
+};
+
 absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
                             Writer* writer, detego::Instructions* instructions,
                             FlowGraph* flow_graph, CallGraph* call_graph,
                             FlowGraph::NoReturnHeuristic noreturn_heuristic,
                             bool export_comments = true,
-                            bool follow_tail_calls = false);
+                            TailCalls tail_calls = TailCalls::kOutOfChunk);
 
 }  // namespace security::binexport
 
