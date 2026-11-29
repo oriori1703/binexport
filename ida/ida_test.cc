@@ -620,5 +620,101 @@ TEST_F(IdaTest, AnalyzeFlowIdaAndPluginExportEndToEnd) {
   EXPECT_TRUE(plugmod->run(/*argument=*/2));
 }
 
+// Two functions, the first of which ends in a jump to the second:
+//   0x1000: nop
+//   0x1001: jmp 0x1010
+//   0x1010: retn
+class TailCallTest : public IdaTest {
+ protected:
+  void SetUp() override {
+    IdaTest::SetUp();
+    db().SetProcessor("metapc", PLFM_386, 64);
+    db().AddSegment(0x1000, 0x1020, SEG_CODE, SEGPERM_READ | SEGPERM_EXEC,
+                    /*bitness=*/2);
+    db().AddFunction(0x1000, 0x1006, /*flags=*/0, "");
+    db().AddFunction(0x1010, 0x1011, /*flags=*/0, "");
+
+    insn_t insn_nop{};
+    insn_nop.ea = 0x1000;
+    insn_nop.size = 1;
+    db().AddInstruction(insn_nop, "nop", "nop", {0x90});
+
+    insn_t insn_jmp{};
+    insn_jmp.ea = 0x1001;
+    insn_jmp.size = 5;
+    insn_jmp.ops[0].type = o_near;
+    insn_jmp.ops[0].addr = 0x1010;
+    insn_jmp.ops[0].dtype = dt_code;
+    insn_jmp.ops[0].flags = OF_SHOW;
+    db().AddInstruction(insn_jmp, "jmp", "jmp sub_1010",
+                        {0xe9, 0x0a, 0x00, 0x00, 0x00},
+                        /*flow_to_next=*/false);
+    db().AddXref(0x1001, 0x1010, fl_JN, /*iscode=*/true);
+
+    // Padding between the two functions. The flow analysis only covers a
+    // segment up to its first byte without a value, so a gap here would leave
+    // the second function without a body.
+    db().SetBytes(0x1006, std::vector<uint8_t>(0x1010 - 0x1006, 0xcc));
+
+    insn_t insn_ret{};
+    insn_ret.ea = 0x1010;
+    insn_ret.size = 1;
+    db().AddInstruction(insn_ret, "retn", "retn", {0xc3},
+                        /*flow_to_next=*/false);
+  }
+
+  void Analyze(bool follow_tail_calls, FlowGraph* flow_graph,
+               CallGraph* call_graph) {
+    EntryPoints entry_points;
+    {
+      EntryPointManager adder(&entry_points, "test");
+      adder.Add(0x1000, EntryPoint::Source::FUNCTION_PROLOGUE);
+      adder.Add(0x1010, EntryPoint::Source::FUNCTION_PROLOGUE);
+    }
+    std::ostringstream dump_stream;
+    DumpWriter dump_writer(dump_stream);
+    ASSERT_THAT(AnalyzeFlowIda(&entry_points, InitModuleMap(), &dump_writer,
+                               &instructions_, flow_graph, call_graph,
+                               FlowGraph::NoReturnHeuristic::kNone,
+                               /*export_comments=*/false, follow_tail_calls),
+                IsOk());
+  }
+
+  // The basic blocks of a flow graph point into this, so it has to outlive the
+  // flow graph a test analyzes into.
+  Instructions instructions_;
+};
+
+TEST_F(TailCallTest, JumpToAnotherFunctionIsACall) {
+  FlowGraph flow_graph;
+  CallGraph call_graph;
+  Analyze(/*follow_tail_calls=*/false, &flow_graph, &call_graph);
+
+  const Function* caller = flow_graph.GetFunction(0x1000);
+  ASSERT_NE(caller, nullptr);
+  ASSERT_THAT(caller->GetBasicBlocks(), SizeIs(1));
+  EXPECT_EQ(caller->GetBasicBlocks().front()->GetLastAddress(), 0x1001);
+  EXPECT_THAT(caller->GetEdges(), IsEmpty());
+
+  const Function* callee = flow_graph.GetFunction(0x1010);
+  ASSERT_NE(callee, nullptr);
+  EXPECT_THAT(callee->GetBasicBlocks(), SizeIs(1));
+
+  ASSERT_THAT(call_graph.GetEdges(), SizeIs(1));
+  EXPECT_EQ(call_graph.GetEdges().front().source_, 0x1001);
+  EXPECT_EQ(call_graph.GetEdges().front().target_, 0x1010);
+}
+
+TEST_F(TailCallTest, FollowTailCallsIncludesTheOtherFunction) {
+  FlowGraph flow_graph;
+  CallGraph call_graph;
+  Analyze(/*follow_tail_calls=*/true, &flow_graph, &call_graph);
+
+  const Function* caller = flow_graph.GetFunction(0x1000);
+  ASSERT_NE(caller, nullptr);
+  EXPECT_THAT(caller->GetBasicBlocks(), SizeIs(2));
+  EXPECT_THAT(call_graph.GetEdges(), IsEmpty());
+}
+
 }  // namespace
 }  // namespace security::binexport

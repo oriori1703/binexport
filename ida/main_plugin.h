@@ -38,6 +38,8 @@ class Plugin : public IdaPlugin<Plugin> {
 
   bool export_comments() const { return export_comments_; }
 
+  bool follow_tail_calls() const { return follow_tail_calls_; }
+
  private:
   bool alsologtostderr_ = false;
   std::string log_filename_;
@@ -51,6 +53,11 @@ class Plugin : public IdaPlugin<Plugin> {
   // take no part in matching. Collecting them is a large share of an export,
   // so -OBinExportComments:FALSE leaves them out.
   bool export_comments_ = true;
+
+  // Whether a function that jumps to another function also includes that
+  // function's code. Off by default, set by the plugin option
+  // BinExportFollowTailCalls:TRUE.
+  bool follow_tail_calls_ = false;
 };
 
 }  // namespace security::binexport

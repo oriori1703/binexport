@@ -120,7 +120,8 @@ absl::Status ExportIdb(Writer* writer) {
       Plugin::instance()->x86_noreturn_heuristic()
           ? FlowGraph::NoReturnHeuristic::kNopsAfterCall
           : FlowGraph::NoReturnHeuristic::kNone,
-      Plugin::instance()->export_comments()));
+      Plugin::instance()->export_comments(),
+      Plugin::instance()->follow_tail_calls()));
 
   LOG(INFO) << absl::StrCat(
       GetModuleName(), ": exported ", flow_graph.GetFunctions().size(),
@@ -320,6 +321,9 @@ bool Plugin::Init() {
     // If unset, this leaves the default value
     export_comments_ = comments != "FALSE";
   }
+
+  follow_tail_calls_ =
+      absl::AsciiStrToUpper(GetArgument("FollowTailCalls")) == "TRUE";
 
   LOG(INFO) << kBinExportName << " " << kBinExportDetailedVersion << ", "
             << kBinExportCopyright;

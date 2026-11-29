@@ -152,11 +152,23 @@ bool IsUnconditionalJump(const insn_t& instruction) {
   return count == 1;
 }
 
+// Returns whether a jump from `source` to `target` leaves the function for the
+// start of another one. A jump back to the start of the function it is in is a
+// loop.
+bool IsTailCall(ea_t source, ea_t target) {
+  const func_t* target_function = get_func(target);
+  if (!target_function || target_function->start_ea != target) {
+    return false;
+  }
+  const func_t* source_function = get_func(source);
+  return !source_function || source_function->start_ea != target;
+}
+
 void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
                  FlowGraph* flow_graph, CallGraph* call_graph,
                  AddressReferences* address_references,
                  EntryPointManager* entry_point_adder, const ModuleMap& modules,
-                 bool record_branch_references) {
+                 bool record_branch_references, bool follow_tail_calls) {
   const bool unconditional_jump = IsUnconditionalJump(ida_instruction);
   int num_out_edges = 0;
   xrefblk_t xref;
@@ -216,6 +228,22 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
           call_graph->AddEdge(ida_instruction.ea, xref.to);
           entry_point_adder->Add(xref.to, EntryPoint::Source::CALL_TARGET);
         }
+        instruction->SetFlag(FLAG_CALL, true);
+        address_references->emplace_back(
+            ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
+            xref.to, TYPE_CALL_DIRECT);
+        handled = true;
+      } else if ((xref.type == fl_JN || xref.type == fl_JF) &&
+                 !follow_tail_calls &&
+                 IsTailCall(ida_instruction.ea, xref.to)) {
+        // A jump to another function is a call that does not come back.
+        // Following it instead would make the other function's body part of
+        // this one, and of every other function that jumps to it. Without an
+        // edge an unconditional jump ends its function here, and a conditional
+        // one flows on to the next instruction the way a call does.
+        call_graph->AddFunction(xref.to);
+        call_graph->AddEdge(ida_instruction.ea, xref.to);
+        entry_point_adder->Add(xref.to, EntryPoint::Source::CALL_TARGET);
         instruction->SetFlag(FLAG_CALL, true);
         address_references->emplace_back(
             ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
@@ -313,7 +341,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
                             Writer* writer, detego::Instructions* instructions,
                             FlowGraph* flow_graph, CallGraph* call_graph,
                             FlowGraph::NoReturnHeuristic noreturn_heuristic,
-                            bool export_comments) {
+                            bool export_comments, bool follow_tail_calls) {
   Timer<> timer;
   AddressReferences address_references;
   EmptyNameCache();
@@ -420,7 +448,7 @@ absl::Status AnalyzeFlowIda(EntryPoints* entry_points, const ModuleMap& modules,
     }
     AnalyzeFlow(ida_instruction, &new_instruction, flow_graph, call_graph,
                 &address_references, &entry_point_adder, modules,
-                record_branch_references);
+                record_branch_references, follow_tail_calls);
     call_graph->AddStringReference(address, GetStringReference(address));
     if (export_comments) {
       GetComments(ida_instruction, &call_graph->GetComments());
