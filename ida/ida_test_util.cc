@@ -985,6 +985,8 @@ idaman func_t* ida_export get_func(ea_t ea) {
   return nullptr;
 }
 
+idaman func_t* ida_export get_fchunk(ea_t ea) { return get_func(ea); }
+
 idaman func_t* ida_export getn_fchunk(int n) {
   auto& funcs = IdaTestDatabase::instance()->mutable_functions();
   if (n < 0 || static_cast<size_t>(n) >= funcs.size()) {

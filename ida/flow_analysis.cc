@@ -152,16 +152,21 @@ bool IsUnconditionalJump(const insn_t& instruction) {
   return count == 1;
 }
 
-// Returns whether a jump from `source` to `target` leaves the function for the
-// start of another one. A jump back to the start of the function it is in is a
-// loop.
+// Returns whether a jump from `source` to `target` leaves the code it is in
+// for the start of another piece of code: another function, or a function
+// chunk. A jump back to the start of the chunk it is in is a loop.
+//
+// IDA attaches code that several functions jump to, a shared epilogue for
+// example, to one of them as a chunk, or makes it a function of its own. Which
+// of the two it does for the same code differs from one database to the next,
+// so both count.
 bool IsTailCall(ea_t source, ea_t target) {
-  const func_t* target_function = get_func(target);
-  if (!target_function || target_function->start_ea != target) {
+  const func_t* target_chunk = get_fchunk(target);
+  if (!target_chunk || target_chunk->start_ea != target) {
     return false;
   }
-  const func_t* source_function = get_func(source);
-  return !source_function || source_function->start_ea != target;
+  const func_t* source_chunk = get_fchunk(source);
+  return !source_chunk || source_chunk->start_ea != target;
 }
 
 void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
@@ -236,11 +241,12 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
       } else if ((xref.type == fl_JN || xref.type == fl_JF) &&
                  !follow_tail_calls &&
                  IsTailCall(ida_instruction.ea, xref.to)) {
-        // A jump to another function is a call that does not come back.
-        // Following it instead would make the other function's body part of
-        // this one, and of every other function that jumps to it. Without an
-        // edge an unconditional jump ends its function here, and a conditional
-        // one flows on to the next instruction the way a call does.
+        // A jump to another function or function chunk is a call that does
+        // not come back, and what it jumps to is a function. Following it
+        // instead would make the code there part of this function, and of
+        // every other function that jumps to it. Without an edge an
+        // unconditional jump ends its function here, and a conditional one
+        // flows on to the next instruction the way a call does.
         call_graph->AddFunction(xref.to);
         call_graph->AddEdge(ida_instruction.ea, xref.to);
         entry_point_adder->Add(xref.to, EntryPoint::Source::CALL_TARGET);
