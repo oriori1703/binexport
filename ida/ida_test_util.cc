@@ -787,6 +787,8 @@ idaman size_t ida_export get_max_strlit_length(ea_t ea, int32_t /*strtype*/,
   return len;
 }
 
+idaman uint32_t ida_export get_str_type(ea_t /*ea*/) { return STRTYPE_C; }
+
 idaman ssize_t ida_export get_cmt(qstring* buf, ea_t ea, bool rptble) {
   const auto* db = IdaTestDatabase::instance();
   const auto& map = rptble ? db->repeatable_comments() : db->comments();

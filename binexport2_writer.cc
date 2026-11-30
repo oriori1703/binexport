@@ -691,9 +691,21 @@ void WriteStrings(const AddressReferences& address_references,
     }
     const Address block_address = reference.target_ - block->first;
     const size_t block_size_left = block->second.size() - block_address;
-    const absl::string_view raw_bytes(
+    absl::string_view raw_bytes(
         reinterpret_cast<const char*>(block->second.data() + block_address),
         std::min(static_cast<size_t>(reference.size_), block_size_left));
+    // The size may count the terminator.
+    if (reference.kind_ == TYPE_DATA_STRING) {
+      raw_bytes = raw_bytes.substr(0, raw_bytes.find('\0'));
+    } else {
+      while (raw_bytes.size() >= 2 && raw_bytes[raw_bytes.size() - 1] == 0 &&
+             raw_bytes[raw_bytes.size() - 2] == 0) {
+        raw_bytes.remove_suffix(2);
+      }
+    }
+    if (raw_bytes.empty()) {
+      continue;
+    }
 
     // Narrow strings get control characters and everything above 0x7f replaced
     // with a plain white-space. Wide strings come from untrusted binary data,

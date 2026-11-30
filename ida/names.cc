@@ -252,6 +252,23 @@ std::string GetStringReference(ea_t address) {
   return "";
 }
 
+int GetStringLiteralSize(ea_t address, bool* wide) {
+  *wide = false;
+  if (!is_strlit(get_flags(address))) {
+    return 0;
+  }
+  const int32_t type = get_str_type(address);
+  const int width = get_strtype_bpu(type);
+  if (width != 1 && width != 2) {
+    return 0;
+  }
+  *wide = width == 2;
+  // Sizes come from parsing untrusted binaries.
+  constexpr size_t kMaxSize = 1 << 16;
+  return static_cast<int>(
+      std::min(get_max_strlit_length(address, type), kMaxSize));
+}
+
 std::string GetRegisterName(size_t index, size_t bit_width) {
   qstring ida_reg_name;
   if (get_reg_name(&ida_reg_name, index, bit_width) != -1) {

@@ -339,10 +339,12 @@ void AnalyzeFlow(const insn_t& ida_instruction, Instruction* instruction,
     } else {  // Assume data reference as in "push aValue"
       for (bool ok = xref.first_from(ida_instruction.ea, XREF_DATA); ok;
            ok = xref.next_from()) {
-        if (!GetStringReference(ida_instruction.ea).empty()) {
+        bool wide = false;
+        // Without a size the reference is not written at all.
+        if (const int size = GetStringLiteralSize(xref.to, &wide); size > 0) {
           address_references->emplace_back(
               ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),
-              xref.to, TYPE_DATA_STRING);
+              xref.to, wide ? TYPE_DATA_WIDE_STRING : TYPE_DATA_STRING, size);
         } else {
           address_references->emplace_back(
               ida_instruction.ea, GetSourceExpressionId(*instruction, xref.to),

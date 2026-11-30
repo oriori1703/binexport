@@ -106,6 +106,11 @@ bool IsStackVariable(Address address, uint8_t operand_num);
 // several string references.
 std::string GetStringReference(ea_t address);
 
+// Returns the size in bytes of the string literal that starts at the address,
+// or 0 if there is none. The size may include the terminator. `wide` is set if
+// the string is UTF-16.
+int GetStringLiteralSize(ea_t address, bool* wide);
+
 std::vector<Byte> GetSectionBytes(ea_t segment_start_address);
 int GetPermissions(const segment_t* ida_segment);
 

@@ -234,6 +234,11 @@ TEST_F(IdaTest, NamesSegmentsBytesStringsAndComments) {
   db().SetName(0x2000, "aHello", /*user_name=*/true);
   db().AddXref(0x1000, 0x2000, dr_O, /*iscode=*/false);
   EXPECT_THAT(GetStringReference(0x1000), Eq("hello"));
+  bool wide = true;
+  EXPECT_EQ(GetStringLiteralSize(0x2000, &wide), 5);
+  EXPECT_FALSE(wide);
+  // Not a string literal.
+  EXPECT_EQ(GetStringLiteralSize(0x1000, &wide), 0);
 
   // Add function, names, and comments at 0x1000.
   db().AddFunction(0x1000, 0x1005, /*flags=*/0, "Function comment",
